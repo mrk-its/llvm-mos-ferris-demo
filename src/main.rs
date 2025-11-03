@@ -1,8 +1,6 @@
 #![no_std]
-#![feature(start)]
-#![feature(panic_info_message)]
+#![no_main]
 #![feature(concat_bytes)]
-#![feature(const_mut_refs)]
 #![allow(dead_code)]
 #[macro_use]
 #[allow(unused_macros)]
@@ -10,6 +8,7 @@
 pub mod math;
 mod utils;
 use volatile_register::RW;
+use seq_macro::seq;
 
 const TIMER: usize = 0x14;
 const SDMCTL: usize = 0x22f;
@@ -107,9 +106,6 @@ const FERRIS_DATA: AlignedImage = AlignedImage {
 
 const SCREEN_HEIGHT: usize = 232;
 
-static mut FERRIS_LO_OFFSETS: [u8; FERRIS_HEIGHT] = [0; FERRIS_HEIGHT];
-static mut FERRIS_HI_OFFSETS: [u8; FERRIS_HEIGHT * 3] = [0; FERRIS_HEIGHT * 3];
-
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct DisplayListLine {
@@ -191,7 +187,7 @@ fn scroll_text(pos: usize) {
     }
 }
 
-fn ferris_init(ferris_start_addr: usize) {
+fn ferris_init() {
     io_write_u8(COLBKS, 0);
     io_write_u8(COLPF2S, 0xf);
     io_write_u8(COLPF1S, 0x24);
@@ -200,91 +196,57 @@ fn ferris_init(ferris_start_addr: usize) {
     unsafe {
         let dladdr = core::ptr::addr_of_mut!(DLIST) as usize;
         DLIST.footer.addr = dladdr;
-
         io_write(DLPTRS, dladdr);
-
-        // (*DLPTRS).write(dladdr);
-
-        let mut addr: usize = ferris_start_addr;
-
-        for i in 0..FERRIS_HEIGHT {
-            FERRIS_LO_OFFSETS[i] = addr as u8;
-            FERRIS_HI_OFFSETS[i * 3] = (addr >> 8) as u8;
-            FERRIS_HI_OFFSETS[i * 3 + 1] = (addr >> 8) as u8;
-            FERRIS_HI_OFFSETS[i * 3 + 2] = (addr >> 8) as u8;
-            addr += 64;
-        }
     }
 }
 
 #[allow(unused_assignments)]
-unsafe fn update_dlist(index: &mut i16, lines: &mut [DisplayListLine], byte_offs: u8) {
-    let lo0 = FERRIS_LO_OFFSETS[(*index as usize) & 3] + byte_offs;
-    let lo1 = lo0 + 64;
-    let lo2 = lo0 + 128;
-    let lo3 = lo0 + 192;
-    // let mut optr: usize = &(FERRIS_HI_OFFSETS[*index as usize * 3]) as *const u8 as usize + 1;
+unsafe fn update_dlist(ferris_start_addr: usize, index: i16, lines: &mut [DisplayListLine], byte_offs: u8) {
+    let (mut a, mut addr) = if index < 0 {
+        ((-index) as usize, ferris_start_addr + byte_offs as usize)
+    } else {
+        (0, ferris_start_addr + index as usize * 64 + byte_offs as usize)
+    };
+    let b = (a + FERRIS_HEIGHT).min(lines.len());
 
-    for lines in lines.chunks_mut(16) {
-        let mut i = *index as usize;
-        if i >= FERRIS_HEIGHT - FERRIS_MARGIN {
-            i = 0;
-        }
-        let optr: usize = &(FERRIS_HI_OFFSETS[i * 3]) as *const u8 as usize + 1;
-        let ptr = &(lines[0].addr) as *const usize as *const u8 as usize;
+    const N: usize = 16;
 
-        *((ptr + 0 + 0 * 3) as *mut u8) = lo0;
-        *((ptr + 0 + 4 * 3) as *mut u8) = lo0;
-        *((ptr + 0 + 8 * 3) as *mut u8) = lo0;
-        *((ptr + 0 + 12 * 3) as *mut u8) = lo0;
+    if (a & (N - 1)) != 0 {
+        a = (a & !(N - 1)) + N;
+    }
 
-        *((ptr + 0 + 1 * 3) as *mut u8) = lo1;
-        *((ptr + 0 + 5 * 3) as *mut u8) = lo1;
-        *((ptr + 0 + 9 * 3) as *mut u8) = lo1;
-        *((ptr + 0 + 13 * 3) as *mut u8) = lo1;
+    let mut line_ptr = &mut lines[0] as *mut DisplayListLine;
+    for _ in 0..(a / N) {
+        seq!(_ in 0..16 {
+            (*line_ptr).addr = ferris_start_addr;
+            line_ptr = line_ptr.wrapping_add(1);
+        });
+    }
 
-        *((ptr + 0 + 2 * 3) as *mut u8) = lo2;
-        *((ptr + 0 + 6 * 3) as *mut u8) = lo2;
-        *((ptr + 0 + 10 * 3) as *mut u8) = lo2;
-        *((ptr + 0 + 14 * 3) as *mut u8) = lo2;
-
-        *((ptr + 0 + 3 * 3) as *mut u8) = lo3;
-        *((ptr + 0 + 7 * 3) as *mut u8) = lo3;
-        *((ptr + 0 + 11 * 3) as *mut u8) = lo3;
-        *((ptr + 0 + 15 * 3) as *mut u8) = lo3;
-
-        *((ptr + 1 + 0 * 3) as *mut u8) = *((optr + 1 + 0 * 3) as *mut u8);
-        *((ptr + 1 + 1 * 3) as *mut u8) = *((optr + 1 + 1 * 3) as *mut u8);
-        *((ptr + 1 + 2 * 3) as *mut u8) = *((optr + 1 + 2 * 3) as *mut u8);
-        *((ptr + 1 + 3 * 3) as *mut u8) = *((optr + 1 + 3 * 3) as *mut u8);
-        *((ptr + 1 + 4 * 3) as *mut u8) = *((optr + 1 + 4 * 3) as *mut u8);
-        *((ptr + 1 + 5 * 3) as *mut u8) = *((optr + 1 + 5 * 3) as *mut u8);
-        *((ptr + 1 + 6 * 3) as *mut u8) = *((optr + 1 + 6 * 3) as *mut u8);
-        *((ptr + 1 + 7 * 3) as *mut u8) = *((optr + 1 + 7 * 3) as *mut u8);
-        *((ptr + 1 + 8 * 3) as *mut u8) = *((optr + 1 + 8 * 3) as *mut u8);
-        *((ptr + 1 + 9 * 3) as *mut u8) = *((optr + 1 + 9 * 3) as *mut u8);
-        *((ptr + 1 + 10 * 3) as *mut u8) = *((optr + 1 + 10 * 3) as *mut u8);
-        *((ptr + 1 + 11 * 3) as *mut u8) = *((optr + 1 + 11 * 3) as *mut u8);
-        *((ptr + 1 + 12 * 3) as *mut u8) = *((optr + 1 + 12 * 3) as *mut u8);
-        *((ptr + 1 + 13 * 3) as *mut u8) = *((optr + 1 + 13 * 3) as *mut u8);
-        *((ptr + 1 + 14 * 3) as *mut u8) = *((optr + 1 + 14 * 3) as *mut u8);
-        *((ptr + 1 + 15 * 3) as *mut u8) = *((optr + 1 + 15 * 3) as *mut u8);
-
-        // ptr += 48;
-        // optr += 48;
-        *index += 16;
+    for _ in 0..((b - a) / N) {
+        seq!(_ in 0..16 {
+            (*line_ptr).addr = addr; addr += 64;
+            line_ptr = line_ptr.wrapping_add(1);
+        });
+    }
+    
+    for _ in 0..((lines.len() - b) / N) {
+        seq!(_ in 0..1 {
+            (*line_ptr).addr = ferris_start_addr;
+            line_ptr = line_ptr.wrapping_add(1);
+        });
     }
 }
 
-fn set_ferris_position(x: i8, y: i8) {
+fn set_ferris_position(ferris_start_addr: usize, x: i8, y: i8) {
     let x_offs = 128 as u8 + x as u8;
-    let mut index = (FERRIS_HEIGHT as i16 - SCREEN_HEIGHT as i16) / 2 + y as i16;
+    let index = (FERRIS_HEIGHT as i16 - SCREEN_HEIGHT as i16) / 2 + y as i16;
 
     unsafe {
         let byte_offs = x_offs >> 2;
-        update_dlist(&mut index, &mut DLIST.lines, byte_offs);
-        index += 8;
-        update_dlist(&mut index, &mut DLIST.lines2, byte_offs);
+        update_dlist(ferris_start_addr, index, &mut DLIST.lines, byte_offs);
+        // index += (DLIST.lines.len() + 8) as i16;
+        // update_dlist2(ferris_start_addr, &mut index, &mut DLIST.lines2, byte_offs);
     }
 }
 
@@ -292,15 +254,15 @@ type Fptr = unsafe extern "C" fn() -> ();
 const RMT_INIT: *const Fptr = &0x8e00usize as *const usize as *const Fptr;
 const RMT_PLAY: *const Fptr = &0x8e03usize as *const usize as *const Fptr;
 
-#[start]
-fn main(_argc: isize, _args: *const *const u8) -> isize {
+#[unsafe(export_name = "main")]
+fn main() -> () {
     io_write_u8(SDMCTL, 0);
     wait_vbl();
 
     let ferris_start_addr = &FERRIS_DATA as *const AlignedImage as usize;
 
     cpu_meter_init();
-    ferris_init(ferris_start_addr);
+    ferris_init();
 
     let mut alpha1: usize = 0;
     let mut alpha2: usize = 0;
@@ -310,12 +272,12 @@ fn main(_argc: isize, _args: *const *const u8) -> isize {
 
     io_write_u8(SDMCTL, 0x18 | 0x21);
 
-    unsafe { (*RMT_INIT)() }
+    // unsafe { (*RMT_INIT)() }
     wait_vbl();
     const START_DELAY: u16 = 128;
     const EFF2_DELAY: u16 = 896;
     loop {
-        unsafe { (*RMT_PLAY)() }
+        // unsafe { (*RMT_PLAY)() }
 
         let (x, y) = if frame_cnt < START_DELAY {
             (127, 0)
@@ -337,7 +299,8 @@ fn main(_argc: isize, _args: *const *const u8) -> isize {
 
         io_write_u8(HSCROLL, ferris_hscr);
 
-        set_ferris_position(x, y);
+        set_ferris_position(ferris_start_addr, x, y);
+        // set_ferris_position(x, y);
         alpha1 += 1365; // 65536 / (6 * 8)  6 is speed of rmt tune
         alpha2 += 997;
         cpu_meter_done();
